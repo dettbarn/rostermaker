@@ -1,8 +1,11 @@
 from datetime import datetime
+import random
 
 import priorities as p
 
-from functions import *
+from functions import (addtoshift, daystr, getlastshiftname, isinshift,
+                       isshiftchange, monthstr, ndays, pickwithpriorities,
+                       twodigit)
 
 # gettext fallback
 try:
@@ -236,20 +239,39 @@ class Roster:
             table += self.getseprow(thesemembers, iday, sep, Roster.nl)
         return table
 
+    def _shift_capacity(self, employees, iday, ishift, reserved):
+        """How many can work now while keeping enough for later shifts?"""
+        available = sum(self.wouldbeok(e, iday, ishift) for e in employees)
+        if ishift == 0 and reserved:
+            # Last night's staff can work later today but not the early shift.
+            later = sum(self.wouldbeok(e, iday, 1) for e in employees)
+            return min(available, later - reserved)
+        return available - reserved
+
     def tryfill(self):
         c = self.conf
         r = c.restr
+        kpersons = r.dict["minpersonspershift"]
+        minquali = max(1, r.dict["minqualipershift"])
+        maxquali = min(kpersons, r.dict["maxqualipershift"])
         for iday in range(0, self.ndays):
             for ishift in range(0, self.nshiftsperday):
                 # only fill if empty (i.e. not pre-defined)
                 if self.arr[iday][ishift] == "":
-                    # we assume at first that all staff members are available
-                    # we also assume that we work at minimum staff
-                    kpersons = r.dict["minpersonspershift"]
-                    kquali = 1
-                    # kquali = r.randrange(minqualipershift,
-                    #                      maxqualipershift + 1)
-                    kreg = max(0, kpersons - kquali)
+                    # Reserve the minimum of each group for unfilled shifts.
+                    later = self.arr[iday][ishift + 1:].count("")
+                    qualified = self._shift_capacity(
+                        self.qualified, iday, ishift, later * minquali)
+                    upper = min(maxquali, qualified)
+                    if upper < minquali:
+                        return 1
+                    regular = self._shift_capacity(
+                        self.regular, iday, ishift, later * (kpersons - maxquali))
+                    lower = max(minquali, kpersons - regular)
+                    if lower > upper:
+                        return 2
+                    kquali = random.randint(lower, upper)
+                    kreg = kpersons - kquali
                     # first generate favorites and vetoes arrays
                     prio = p.Priorities()
                     if iday >= 1:
@@ -419,20 +441,11 @@ class Roster:
     # Check if it would be ok to add this employee (rnd) at this day and shift
     def wouldbeok(self, rnd, iday, ishift):
         dic = self.conf.restr.dict
-        if isinshift(rnd, self.arr[iday][ishift], self.conf):
-            return False  # already there
-        elif (ishift >= 1 and isinshift(rnd,
-                                        self.arr[iday][ishift - 1],
-                                        self.conf)):
-            return False  # already in preceding shift (same day)
-        elif (ishift == 0 and isinshift(rnd,
-                                        self.arr[iday - 1][ishift + 2],
-                                        self.conf)):
+        if self.isinday(rnd, iday):
+            return False  # also covers preassigned shifts later today
+        elif (ishift == 0 and iday > 0 and
+              isinshift(rnd, self.arr[iday - 1][-1], self.conf)):
             return False  # already in preceding shift (previous day)
-        elif (ishift - 2 >= 0 and isinshift(rnd,
-                                            self.arr[iday][ishift - 2],
-                                            self.conf)):
-            return False  # already in two shifts ago, same day
         elif self.isinalllastndays(rnd, iday,
                                    dic["maxdaysinrow"]):
             return False  # already has maximum shifts in row at this point
