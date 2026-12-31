@@ -2,6 +2,7 @@ import unittest
 import gettext
 import os
 import glob
+from unittest.mock import patch
 
 from roster import Roster
 from functions import ndays
@@ -119,6 +120,69 @@ class TestRoster(unittest.TestCase):
         self.assertEqual(ro1.arrvacregular, ro2.arrvacregular)
         self.assertEqual(len(ro1.arr), len(ro2.arr))
         self.assertEqual(len(ro1.arr[0]), len(ro2.arr[0]))
+
+    def _one_day(self):
+        conf = self.testprep_confobj()
+        roster = Roster(3, conf.qualified, conf.regular, conf.monthno, conf.year)
+        roster.setconf(conf)
+        roster.ndays = 1
+        return roster
+
+    def test_qualified_count_varies_and_reserves_staff_for_later_shifts(self):
+        roster = self._one_day()
+        roster.setvacations({"E": "0", "F": "0", "G": "0"})
+        with patch("random.randint", side_effect=lambda low, high: high):
+            self.assertEqual(roster.tryfill(), 0)
+        shifts = [shift.split(",") for shift in roster.arr[0]]
+        qualified = set(roster.qualified)
+        self.assertEqual([len(qualified.intersection(s)) for s in shifts],
+                         [2, 1, 1])
+        self.assertEqual([len(s) for s in shifts], [3, 3, 3])
+        staff = set().union(*shifts)
+        self.assertEqual(len(staff), 9)
+        self.assertEqual(staff & qualified, set("ABCD"))
+
+    def test_qualified_minimum_and_preassigned_shift(self):
+        roster = self._one_day()
+        roster.conf.restr.dict["minqualipershift"] = 2
+        roster.arr[0][2] = "F,G,i"
+        self.assertEqual(roster.tryfill(), 0)
+        self.assertEqual(roster.arr[0][2], "F,G,i")
+        shifts = [shift.split(",") for shift in roster.arr[0]]
+        self.assertEqual(len(set().union(*shifts)), 9)
+        for shift in shifts:
+            self.assertEqual(len(set(shift) & set(roster.qualified)), 2)
+
+    def test_reserve_regular_staff_and_always_include_a_qualified_employee(self):
+        roster = self._one_day()
+        roster.conf.restr.dict["minqualipershift"] = 0
+        roster.setvacations({name: "0" for name in "efghi"})
+        with patch("random.randint", side_effect=lambda low, high: low):
+            self.assertEqual(roster.tryfill(), 0)
+        shifts = [shift.split(",") for shift in roster.arr[0]]
+        qualified = set(roster.qualified)
+        self.assertEqual([len(qualified.intersection(s)) for s in shifts],
+                         [1, 2, 2])
+
+    def test_impossible_qualified_range_fails_without_filling_the_shift(self):
+        roster = self._one_day()
+        roster.conf.restr.dict["maxqualipershift"] = 0
+        self.assertEqual(roster.tryfill(), 1)
+        self.assertEqual(roster.arr[0], ["", "", ""])
+
+    def test_previous_night_staff_can_fill_a_later_shift(self):
+        conf = self.testprep_confobj()
+        conf.restr.dict["nshiftsperday"] = 2
+        conf.restr.dict["minqualipershift"] = 2
+        roster = Roster(2, conf.qualified, conf.regular, conf.monthno, conf.year)
+        roster.setconf(conf)
+        roster.ndays = 2
+        roster.arr[0] = ["C,D,c", "A,B,a"]
+        roster.setvacations({"E": "1", "F": "1", "G": "1"})
+        self.assertEqual(roster.tryfill(), 0)
+        early, late = [set(shift.split(",")) for shift in roster.arr[1]]
+        self.assertTrue({"C", "D"} <= early)
+        self.assertTrue({"A", "B"} <= late)
 
     if __name__ == '__main__':
         unittest.main()
